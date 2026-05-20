@@ -21,7 +21,8 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-var processSem = make(chan struct{}, 2)
+var processSem = make(chan struct{}, 4)
+var previewSem = make(chan struct{}, 2)
 
 type App struct {
 	ctx context.Context
@@ -194,11 +195,24 @@ func (a *App) TriggerGC() {
 	goruntime.GC()
 }
 
+func (a *App) GeneratePreview(inputPath string) {
+	previewSem <- struct{}{}
+	previewDataURL := generatePreviewFromPath(inputPath)
+	<-previewSem
+	if previewDataURL != "" {
+		runtime.EventsEmit(a.ctx, "image-preview", PreviewEvent{
+			InputPath:      inputPath,
+			PreviewDataURL: previewDataURL,
+		})
+	}
+	goruntime.GC()
+}
+
 func (a *App) GeneratePreviews(inputPaths []string) {
 	for _, inputPath := range inputPaths {
-		processSem <- struct{}{}
+		previewSem <- struct{}{}
 		previewDataURL := generatePreviewFromPath(inputPath)
-		<-processSem
+		<-previewSem
 		if previewDataURL != "" {
 			runtime.EventsEmit(a.ctx, "image-preview", PreviewEvent{
 				InputPath:      inputPath,

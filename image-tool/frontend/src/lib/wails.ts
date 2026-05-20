@@ -71,6 +71,11 @@ export function processImages(
   );
 }
 
+export function generatePreview(inputPath: string) {
+  const bindings = getBindings();
+  bindings?.GeneratePreview?.(inputPath);
+}
+
 export function generatePreviews(inputPaths: string[]) {
   const bindings = getBindings();
   bindings?.GeneratePreviews?.(inputPaths);

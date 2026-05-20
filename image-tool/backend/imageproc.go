@@ -66,7 +66,7 @@ func generatePreviewFromPath(inputPath string) string {
 	}
 
 	thumb := image.NewRGBA(image.Rect(0, 0, thumbW, thumbH))
-	xgdraw.CatmullRom.Scale(thumb, thumb.Bounds(), img, bounds, draw.Over, nil)
+	xgdraw.ApproxBiLinear.Scale(thumb, thumb.Bounds(), img, bounds, draw.Over, nil)
 	img = nil
 
 	var buf bytes.Buffer

@@ -80,6 +80,7 @@ export interface WailsAppBindings {
     options: ProcessingOptions,
     outputDir?: string,
   ) => Promise<BatchProcessResult>;
+  GeneratePreview?: (inputPath: string) => void;
   GeneratePreviews?: (inputPaths: string[]) => void;
   TriggerGC?: () => void;
 }

@@ -1,7 +1,7 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 import { useImageProcessing } from "@/hooks/useImageProcessing";
 import { listenImageProcessingStage, listenImagePreview } from "@/lib/events";
-import { generatePreviews, triggerGC } from "@/lib/wails";
+import { generatePreview, triggerGC } from "@/lib/wails";
 import type {
   ImageFileInfo,
   PreviewEvent,
@@ -193,6 +193,18 @@ function extractPathsFromDrop(event: DragEvent<HTMLDivElement>) {
     .filter((path) => path && isSupportedImagePath(path));
 }
 
+function activeWindowStart(images: SelectedImage[], windowSize: number): number {
+  let firstPending = -1;
+  for (let i = 0; i < images.length; i++) {
+    const s = images[i].status;
+    if (s === "processing" || s === "idle") {
+      if (firstPending < 0) firstPending = i;
+    }
+  }
+  if (firstPending < 0) return images.length;
+  return firstPending;
+}
+
 export function ImageProcessor({
   outputDir,
   concurrency,
@@ -210,6 +222,8 @@ export function ImageProcessor({
     useState<CompressionPreset>("standard");
   const [compressionQuality, setCompressionQuality] = useState<number>(85);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
+  const pausedRef = useRef(false);
 
   const { error, selectFiles, selectFolder, inspectImages, processImage } =
     useImageProcessing();
@@ -262,8 +276,13 @@ export function ImageProcessor({
     });
   }, []);
 
+  const previewRequested = useRef<Set<string>>(new Set());
+  const previewInFlight = useRef<Set<string>>(new Set());
+  const MAX_PREVIEW_CONCURRENT = 2;
+
   useEffect(() => {
     return listenImagePreview((payload: PreviewEvent) => {
+      previewInFlight.current.delete(payload.inputPath);
       setImages((current) =>
         current.map((item) =>
           item.path === payload.inputPath
@@ -273,6 +292,29 @@ export function ImageProcessor({
       );
     });
   }, []);
+
+  useEffect(() => {
+    const currentPaths = new Set(images.map((img) => img.path));
+    for (const path of previewRequested.current) {
+      if (!currentPaths.has(path)) {
+        previewRequested.current.delete(path);
+        previewInFlight.current.delete(path);
+      }
+    }
+  }, [images]);
+
+  useEffect(() => {
+    const pending = images.filter(
+      (img) => !previewRequested.current.has(img.path),
+    );
+
+    for (const img of pending) {
+      if (previewInFlight.current.size >= MAX_PREVIEW_CONCURRENT) break;
+      previewRequested.current.add(img.path);
+      previewInFlight.current.add(img.path);
+      generatePreview(img.path);
+    }
+  }, [images]);
 
   const appendSelectedPaths = async (paths: string[]) => {
     const filtered = paths.filter(isSupportedImagePath);
@@ -295,7 +337,6 @@ export function ImageProcessor({
 
     setImages((current) => mergeImageInfo(current, inspected));
     setLocalError(null);
-    generatePreviews(newPaths);
   };
 
   const handleSelectFiles = async () => {
@@ -317,11 +358,15 @@ export function ImageProcessor({
   };
 
   const handleRemovePath = (targetPath: string) => {
+    previewRequested.current.delete(targetPath);
+    previewInFlight.current.delete(targetPath);
     setImages((current) => current.filter((item) => item.path !== targetPath));
     setLocalError(null);
   };
 
   const handleClearPaths = () => {
+    previewRequested.current.clear();
+    previewInFlight.current.clear();
     setImages([]);
     setLocalError(null);
   };
@@ -419,6 +464,18 @@ export function ImageProcessor({
       return;
     }
 
+    // Already processing: toggle pause
+    if (isProcessing) {
+      if (isPaused) {
+        pausedRef.current = false;
+        setIsPaused(false);
+      } else {
+        pausedRef.current = true;
+        setIsPaused(true);
+      }
+      return;
+    }
+
     const options = buildOptions();
     if (!options) {
       return;
@@ -428,7 +485,7 @@ export function ImageProcessor({
       setImages((current) =>
         current.map((item) => ({
           ...item,
-          status: "skipped",
+          status: "skipped" as FileStatus,
           outputSize: undefined,
           outputPath: undefined,
           errorMessage: undefined,
@@ -444,23 +501,50 @@ export function ImageProcessor({
 
     setLocalError(null);
     setIsProcessing(true);
+    setIsPaused(false);
+    pausedRef.current = false;
     setImages((current) =>
-      current.map((item) => ({
-        ...item,
-        status: "idle",
-        outputSize: undefined,
-        outputPath: undefined,
-        errorMessage: undefined,
-        processingMessage: undefined,
-        durationMs: undefined,
-        processingStage: undefined,
-        processingElapsedMs: undefined,
-      })),
+      current.map((item) => {
+        if (
+          item.status === "done" ||
+          item.status === "error" ||
+          item.status === "skipped"
+        ) {
+          return item;
+        }
+        return {
+          ...item,
+          status: "idle" as FileStatus,
+          outputSize: undefined,
+          outputPath: undefined,
+          errorMessage: undefined,
+          processingMessage: undefined,
+          durationMs: undefined,
+          processingStage: undefined,
+          processingElapsedMs: undefined,
+        };
+      }),
     );
 
     try {
+      const capturedImages = images.filter(
+        (img) =>
+          img.status !== "done" &&
+          img.status !== "error" &&
+          img.status !== "skipped",
+      );
+
+      if (capturedImages.length === 0) {
+        setLocalError("所有图片均已处理过，请添加新图片或重新添加");
+        return;
+      }
+
       let nextIndex = 0;
-      const workerCount = Math.min(2, images.length);
+      const workerCount = Math.min(
+        Math.max(concurrency, 1),
+        4,
+        capturedImages.length,
+      );
 
       const runSingle = async (image: SelectedImage) => {
         setImages((current) =>
@@ -468,10 +552,10 @@ export function ImageProcessor({
             item.path === image.path
               ? {
                   ...item,
-                  status: "processing",
+                  status: "processing" as FileStatus,
                   errorMessage: undefined,
                   processingMessage: undefined,
-                  processingStage: "preparing",
+                  processingStage: "preparing" as ProcessingStageEvent["stage"],
                   processingElapsedMs: 0,
                 }
               : item,
@@ -493,7 +577,7 @@ export function ImageProcessor({
             if (!response) {
               return {
                 ...item,
-                status: "error",
+                status: "error" as FileStatus,
                 outputSize: undefined,
                 outputPath: undefined,
                 durationMs: undefined,
@@ -505,11 +589,13 @@ export function ImageProcessor({
 
             return {
               ...item,
-              status: response.success ? "done" : "error",
+              status: (response.success ? "done" : "error") as FileStatus,
               outputSize: response.outputSize,
               outputPath: response.outputPath,
               durationMs: response.durationMs,
-              processingStage: response.success ? "done" : undefined,
+              processingStage: response.success
+                ? ("done" as ProcessingStageEvent["stage"])
+                : undefined,
               processingElapsedMs: response.durationMs,
               processingMessage: response.message,
               errorMessage: response.success ? undefined : response.message,
@@ -519,26 +605,30 @@ export function ImageProcessor({
       };
 
       const runWorker = async () => {
-        while (nextIndex < images.length) {
+        while (nextIndex < capturedImages.length) {
+          while (pausedRef.current) {
+            await new Promise<void>((resolve) => setTimeout(resolve, 100));
+          }
+
           const currentIndex = nextIndex;
           nextIndex += 1;
-          await runSingle(images[currentIndex]);
+          await runSingle(capturedImages[currentIndex]);
         }
       };
 
-      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+      await Promise.all(
+        Array.from({ length: workerCount }, () => runWorker()),
+      );
       triggerGC();
     } finally {
       setIsProcessing(false);
+      setIsPaused(false);
+      pausedRef.current = false;
     }
   };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="mb-2 text-2xl font-bold">批量图片转换</h2>
-      </div>
-
       <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
         <div className="space-y-3">
           <div className="flex items-center justify-between">
@@ -595,11 +685,40 @@ export function ImageProcessor({
             </div>
           </div>
 
-          {images.length > 0 && (
+          {images.length > 0 && (() => {
+            const winSize = Math.min(Math.max(concurrency, 1), 4);
+            const winStart = Math.min(activeWindowStart(images, winSize), Math.max(0, images.length - winSize));
+            const winEnd = Math.min(winStart + winSize, images.length);
+            const queuedCount = images.length - winEnd;
+            const doneCount = images.filter(i => i.status === "done" || i.status === "error" || i.status === "skipped").length;
+
+            return (
             <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-zinc-800 dark:bg-zinc-950">
-              <div className="space-y-2">
-                {images.map((image) => {
+              <div className="mb-2 flex items-center justify-between text-xs text-stone-500 dark:text-zinc-400">
+                <span>共 {images.length} 张 · 已完成 {doneCount}</span>
+                {queuedCount > 0 && <span>队列中 {queuedCount} 张</span>}
+              </div>
+              <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
+                {images.map((image, index) => {
+                  const inWindow = index >= winStart && index < winEnd;
+                  const isTerminal = image.status === "done" || image.status === "error" || image.status === "skipped";
                   const savingRate = formatSavings(image.size, image.outputSize);
+
+                  if (!inWindow && !isTerminal) {
+                    return (
+                      <div
+                        key={image.path}
+                        className="flex items-center gap-2 rounded-lg border border-stone-200 bg-white px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-xs text-stone-400 dark:text-zinc-500">
+                          {image.fileName}
+                        </span>
+                        <span className="shrink-0 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-400 dark:bg-zinc-800 dark:text-zinc-500">
+                          队列
+                        </span>
+                      </div>
+                    );
+                  }
 
                   return (
                     <div
@@ -675,7 +794,8 @@ export function ImageProcessor({
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
 
         <div className="border-t border-stone-200 pt-4 dark:border-zinc-800">
@@ -895,12 +1015,20 @@ export function ImageProcessor({
 
         <button
           onClick={handleProcess}
-          disabled={images.length === 0 || isProcessing}
-          className="w-full rounded-xl bg-blue-600 py-4 text-lg font-medium text-white transition-colors hover:bg-blue-700 disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
+          disabled={images.length === 0}
+          className={`w-full rounded-xl py-4 text-lg font-medium text-white transition-colors ${
+            isProcessing && !isPaused
+              ? "bg-amber-500 hover:bg-amber-600"
+              : isPaused
+                ? "bg-emerald-600 hover:bg-emerald-700"
+                : "bg-blue-600 hover:bg-blue-700 disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
+          }`}
         >
-          {isProcessing
-            ? `处理中 ${completedCount}/${images.length}`
-            : `开始处理 ${images.length || ""}${images.length ? " 张图片" : ""}`}
+          {isProcessing && !isPaused
+            ? `处理中 ${completedCount}/${images.length} · 点击暂停`
+            : isPaused
+              ? `已暂停 ${completedCount}/${images.length} · 点击继续`
+              : `开始处理 ${images.length || ""}${images.length ? " 张图片" : ""}`}
         </button>
 
         {displayError && (
