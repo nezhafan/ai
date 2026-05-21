@@ -96,6 +96,7 @@ export namespace backend {
 	    compressionPreset?: string;
 	    compressionQuality?: CompressionQuality;
 	    targetRatio?: number;
+	    stripExif?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProcessingOptions(source);
@@ -112,6 +113,7 @@ export namespace backend {
 	        this.compressionPreset = source["compressionPreset"];
 	        this.compressionQuality = this.convertValues(source["compressionQuality"], CompressionQuality);
 	        this.targetRatio = source["targetRatio"];
+	        this.stripExif = source["stripExif"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

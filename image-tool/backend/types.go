@@ -10,6 +10,7 @@ type ProcessingOptions struct {
 	CompressionPreset  string              `json:"compressionPreset,omitempty"`
 	CompressionQuality *CompressionQuality `json:"compressionQuality,omitempty"`
 	TargetRatio        float64             `json:"targetRatio,omitempty"`
+	StripExif          bool                `json:"stripExif,omitempty"`
 }
 
 type CompressionQuality struct {

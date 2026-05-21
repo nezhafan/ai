@@ -286,6 +286,11 @@ func processSingleImage(a *App, inputPath string, options ProcessingOptions, out
 
 	emit("loading")
 
+	exifBytes, _ := extractExifBytes(inputPath)
+	if options.StripExif && exifBytes != nil {
+		exifBytes = stripGpsExif(exifBytes)
+	}
+
 	srcImg, formatName, err := loadImage(inputPath)
 	if err != nil {
 		return ProcessResult{
@@ -321,6 +326,10 @@ func processSingleImage(a *App, inputPath string, options ProcessingOptions, out
 		outputExt = formatName
 	}
 
+	if outputExt != "jpg" && outputExt != "jpeg" {
+		exifBytes = nil
+	}
+
 	baseName := strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
 	outputPath := filepath.Join(outputDir, baseName+"."+outputExt)
 
@@ -332,7 +341,7 @@ func processSingleImage(a *App, inputPath string, options ProcessingOptions, out
 
 	emit("encoding")
 
-	compressionSteps, err := encodeImage(processed, outputPath, outputFormat, options)
+	compressionSteps, err := encodeImage(processed, outputPath, outputFormat, options, exifBytes)
 	srcImg = nil
 	processed = nil
 	if err != nil {

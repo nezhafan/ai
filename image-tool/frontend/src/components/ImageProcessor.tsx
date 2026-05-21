@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, type DragEvent } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  forwardRef,
+  type DragEvent,
+} from "react";
 import { useImageProcessing } from "@/hooks/useImageProcessing";
 import { listenImageProcessingStage, listenImagePreview } from "@/lib/events";
 import { generatePreview, triggerGC } from "@/lib/wails";
@@ -10,14 +17,18 @@ import type {
 } from "@/types";
 
 type ResizeMode = "none" | "1080p" | "720p" | "custom";
-type CompressionType = "none" | "preset" | "quality" | "indexedColor";
-type CompressionPreset = "standard" | "128" | "256";
+type CompressionType = "none" | "preset" | "quality";
 type ConvertFormat = "none" | "png" | "jpg";
 type FileStatus = "idle" | "processing" | "done" | "error" | "skipped";
+
+export type ImageProcessorHandle = {
+  appendSelectedPaths: (paths: string[]) => Promise<void>;
+};
 
 type ImageProcessorProps = {
   outputDir: string;
   concurrency: number;
+  stripExif: boolean;
 };
 
 type SelectedImage = ImageFileInfo & {
@@ -74,21 +85,21 @@ function stageProgress(stage?: ProcessingStageEvent["stage"]) {
     case "preparing":
       return 5;
     case "loading":
-      return 15;
+      return 12;
     case "transforming":
-      return 35;
+      return 25;
     case "saving":
-      return 48;
+      return 35;
     case "encoding":
-      return 55;
+      return 48;
     case "optimizing":
-      return 70;
+      return 62;
     case "writing":
-      return 85;
+      return 80;
     case "done":
       return 100;
     default:
-      return 4;
+      return 3;
   }
 }
 
@@ -125,7 +136,7 @@ function getCommonExtension(paths: string[]) {
 }
 
 
-function isSupportedImagePath(path: string) {
+export function isSupportedImagePath(path: string) {
   const extension = path.split(".").pop()?.toLowerCase() || "";
   return SUPPORTED_EXTENSIONS.has(extension);
 }
@@ -148,69 +159,18 @@ function mergeImageInfo(current: SelectedImage[], incoming: ImageFileInfo[]) {
   return merged;
 }
 
-function statusLabel(status: FileStatus) {
-  switch (status) {
-    case "processing":
-      return "处理中";
-    case "done":
-      return "已完成";
-    case "skipped":
-      return "不处理";
-    case "error":
-      return "失败";
-    default:
-      return "等待中";
-  }
-}
-
-function statusClassName(status: FileStatus) {
-  switch (status) {
-    case "processing":
-      return "bg-amber-100 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300";
-    case "done":
-      return "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300";
-    case "skipped":
-      return "bg-slate-200 text-slate-700 dark:bg-slate-500/10 dark:text-slate-300";
-    case "error":
-      return "bg-red-100 text-red-700 dark:bg-red-500/10 dark:text-red-300";
-    default:
-      return "bg-stone-200 text-stone-700 dark:bg-zinc-800 dark:text-zinc-300";
-  }
-}
-
-function formatSavings(originalSize?: number, outputSize?: number) {
-  if (!originalSize || !outputSize || outputSize >= originalSize) {
-    return null;
-  }
-
-  return `${(((originalSize - outputSize) / originalSize) * 100).toFixed(1)}%`;
-}
-
-function extractPathsFromDrop(event: DragEvent<HTMLDivElement>) {
+export function extractPathsFromDrop(event: DragEvent<HTMLDivElement>) {
   const files = Array.from(event.dataTransfer.files) as FileWithPath[];
   return files
     .map((file) => file.path ?? "")
     .filter((path) => path && isSupportedImagePath(path));
 }
 
-function activeWindowStart(images: SelectedImage[], windowSize: number): number {
-  let firstPending = -1;
-  for (let i = 0; i < images.length; i++) {
-    const s = images[i].status;
-    if (s === "processing" || s === "idle") {
-      if (firstPending < 0) firstPending = i;
-    }
-  }
-  if (firstPending < 0) return images.length;
-  return firstPending;
-}
-
-export function ImageProcessor({
-  outputDir,
-  concurrency,
-}: ImageProcessorProps) {
+export const ImageProcessor = forwardRef<
+  ImageProcessorHandle,
+  ImageProcessorProps
+>(function ImageProcessor({ outputDir, concurrency, stripExif }, ref) {
   const [images, setImages] = useState<SelectedImage[]>([]);
-  const [dragActive, setDragActive] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [convertFormat, setConvertFormat] = useState<ConvertFormat>("none");
   const [resizeMode, setResizeMode] = useState<ResizeMode>("none");
@@ -218,15 +178,13 @@ export function ImageProcessor({
   const [resizeHeight, setResizeHeight] = useState<string>("");
   const [compressionType, setCompressionType] =
     useState<CompressionType>("none");
-  const [compressionPreset, setCompressionPreset] =
-    useState<CompressionPreset>("standard");
-  const [compressionQuality, setCompressionQuality] = useState<number>(85);
+  const [compressionQuality, setCompressionQuality] = useState<number>(100);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const pausedRef = useRef(false);
+  const abortRef = useRef(false);
 
-  const { error, selectFiles, selectFolder, inspectImages, processImage } =
-    useImageProcessing();
+  const { error, inspectImages, processImage } = useImageProcessing();
 
   const inputPaths = images.map((item) => item.path);
   const commonExtension = getCommonExtension(inputPaths);
@@ -242,19 +200,22 @@ export function ImageProcessor({
   const completedCount = images.filter(
     (item) => item.status === "done" || item.status === "error",
   ).length;
+  const allDone =
+    images.length > 0 &&
+    images.every(
+      (item) =>
+        item.status === "done" ||
+        item.status === "error" ||
+        item.status === "skipped",
+    );
 
   useEffect(() => {
-    if (compressionFormat === "png" && compressionType === "quality") {
-      setCompressionType("none");
-      return;
-    }
-
-    if (compressionFormat === "jpg" && compressionType === "indexedColor") {
-      setCompressionType("none");
-      return;
-    }
-
-    if (compressionFormat === null && compressionType !== "none") {
+    if (compressionFormat === "jpg") {
+      if (compressionType !== "quality") {
+        setCompressionType("quality");
+        setCompressionQuality(100);
+      }
+    } else if (compressionType !== "none") {
       setCompressionType("none");
     }
   }, [compressionFormat, compressionType]);
@@ -339,23 +300,7 @@ export function ImageProcessor({
     setLocalError(null);
   };
 
-  const handleSelectFiles = async () => {
-    const selected = await selectFiles();
-    if (selected.length === 0) {
-      return;
-    }
-
-    await appendSelectedPaths(selected);
-  };
-
-  const handleSelectFolder = async () => {
-    const selected = await selectFolder();
-    if (selected.length === 0) {
-      return;
-    }
-
-    await appendSelectedPaths(selected);
-  };
+  useImperativeHandle(ref, () => ({ appendSelectedPaths }), [appendSelectedPaths]);
 
   const handleRemovePath = (targetPath: string) => {
     previewRequested.current.delete(targetPath);
@@ -418,11 +363,6 @@ export function ImageProcessor({
       }
     }
 
-    if (compressionType === "preset") {
-      options.compressionType = compressionType;
-      options.compressionPreset = compressionPreset;
-    }
-
     if (compressionType === "quality") {
       options.compressionType = compressionType;
       options.compressionQuality = {
@@ -430,9 +370,8 @@ export function ImageProcessor({
       };
     }
 
-    if (compressionType === "indexedColor") {
-      options.compressionType = compressionType;
-      options.compressionPreset = compressionPreset;
+    if (stripExif) {
+      options.stripExif = true;
     }
 
     return options;
@@ -441,22 +380,8 @@ export function ImageProcessor({
   const shouldSkipProcessing = () =>
     convertFormat === "none" &&
     resizeMode === "none" &&
-    compressionType === "none";
-
-  const handleDrop = async (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragActive(false);
-
-    const droppedPaths = extractPathsFromDrop(event);
-    if (droppedPaths.length === 0) {
-      setLocalError(
-        "当前拖拽未提供可读文件路径，请改用“点击选择图片”或等待 Wails 文件拖拽事件接入。",
-      );
-      return;
-    }
-
-    await appendSelectedPaths(droppedPaths);
-  };
+    compressionType === "none" &&
+    !stripExif;
 
   const handleProcess = async () => {
     if (images.length === 0) {
@@ -467,9 +392,11 @@ export function ImageProcessor({
     // Already processing: toggle pause
     if (isProcessing) {
       if (isPaused) {
+        abortRef.current = false;
         pausedRef.current = false;
         setIsPaused(false);
       } else {
+        abortRef.current = true;
         pausedRef.current = true;
         setIsPaused(true);
       }
@@ -503,6 +430,7 @@ export function ImageProcessor({
     setIsProcessing(true);
     setIsPaused(false);
     pausedRef.current = false;
+    abortRef.current = false;
     setImages((current) =>
       current.map((item) => {
         if (
@@ -535,7 +463,6 @@ export function ImageProcessor({
       );
 
       if (capturedImages.length === 0) {
-        setLocalError("所有图片均已处理过，请添加新图片或重新添加");
         return;
       }
 
@@ -547,6 +474,8 @@ export function ImageProcessor({
       );
 
       const runSingle = async (image: SelectedImage) => {
+        if (abortRef.current) return;
+
         setImages((current) =>
           current.map((item) =>
             item.path === image.path
@@ -562,11 +491,33 @@ export function ImageProcessor({
           ),
         );
 
+        if (abortRef.current) {
+          setImages((current) =>
+            current.map((item) =>
+              item.path === image.path
+                ? { ...item, status: "idle" as FileStatus, processingStage: undefined, processingElapsedMs: undefined }
+                : item,
+            ),
+          );
+          return;
+        }
+
         const response = await processImage(
           image.path,
           options,
           outputDir || undefined,
         );
+
+        if (abortRef.current) {
+          setImages((current) =>
+            current.map((item) =>
+              item.path === image.path
+                ? { ...item, status: "idle" as FileStatus, processingStage: undefined, processingElapsedMs: undefined }
+                : item,
+            ),
+          );
+          return;
+        }
 
         setImages((current) =>
           current.map((item) => {
@@ -605,10 +556,11 @@ export function ImageProcessor({
       };
 
       const runWorker = async () => {
-        while (nextIndex < capturedImages.length) {
-          while (pausedRef.current) {
+        while (nextIndex < capturedImages.length && !abortRef.current) {
+          while (pausedRef.current && !abortRef.current) {
             await new Promise<void>((resolve) => setTimeout(resolve, 100));
           }
+          if (abortRef.current) break;
 
           const currentIndex = nextIndex;
           nextIndex += 1;
@@ -632,7 +584,7 @@ export function ImageProcessor({
       <div className="space-y-4 rounded-2xl border border-stone-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
         <div className="space-y-3">
           <div className="flex items-center justify-between">
-            <label className="block text-sm font-medium">选择图片</label>
+            <span className="text-sm font-medium">已选图片</span>
             {images.length > 0 && (
               <button
                 onClick={handleClearPaths}
@@ -643,151 +595,104 @@ export function ImageProcessor({
             )}
           </div>
 
-          <div
-            onDragEnter={(event) => {
-              event.preventDefault();
-              setDragActive(true);
-            }}
-            onDragOver={(event) => {
-              event.preventDefault();
-              setDragActive(true);
-            }}
-            onDragLeave={(event) => {
-              event.preventDefault();
-              setDragActive(false);
-            }}
-            onDrop={handleDrop}
-            className={`rounded-2xl border-2 border-dashed p-4 transition-colors ${
-              dragActive
-                ? "border-blue-500 bg-blue-50 dark:bg-blue-500/10"
-                : "border-stone-300 bg-stone-50 dark:border-zinc-700 dark:bg-zinc-950"
-            }`}
-          >
-            <div className="flex gap-3">
-              <button onClick={handleSelectFiles} className="flex-1 text-left">
-                <p className="font-medium text-stone-900 dark:text-zinc-100">
-                  {images.length > 0
-                    ? `已选择 ${images.length} 张图片，可继续追加`
-                    : "选择图片（多选）"}
-                </p>
-                <p className="mt-1 text-sm text-stone-500 dark:text-zinc-400">
-                  也可以直接拖入窗口
-                </p>
-              </button>
-              <div className="flex items-center">
-                <button
-                  onClick={handleSelectFolder}
-                  className="rounded-lg border border-stone-300 bg-white px-4 py-2.5 text-sm font-medium text-stone-700 transition-colors hover:bg-stone-100 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
-                >
-                  选择文件夹
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {images.length > 0 && (() => {
-            const winSize = Math.min(Math.max(concurrency, 1), 4);
-            const winStart = Math.min(activeWindowStart(images, winSize), Math.max(0, images.length - winSize));
-            const winEnd = Math.min(winStart + winSize, images.length);
-            const queuedCount = images.length - winEnd;
+          {images.length > 0 ? (() => {
             const doneCount = images.filter(i => i.status === "done" || i.status === "error" || i.status === "skipped").length;
 
             return (
             <div className="rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm dark:border-zinc-800 dark:bg-zinc-950">
               <div className="mb-2 flex items-center justify-between text-xs text-stone-500 dark:text-zinc-400">
                 <span>共 {images.length} 张 · 已完成 {doneCount}</span>
-                {queuedCount > 0 && <span>队列中 {queuedCount} 张</span>}
               </div>
-              <div className="max-h-[360px] space-y-2 overflow-y-auto pr-1">
-                {images.map((image, index) => {
-                  const inWindow = index >= winStart && index < winEnd;
-                  const isTerminal = image.status === "done" || image.status === "error" || image.status === "skipped";
-                  const savingRate = formatSavings(image.size, image.outputSize);
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3 max-h-[425px] overflow-y-auto pr-1">
+                {images.map((image) => {
+                  const progressPct = stageProgress(image.processingStage);
+                  const PERIMETER = 1600;
 
-                  if (!inWindow && !isTerminal) {
-                    return (
-                      <div
-                        key={image.path}
-                        className="flex items-center gap-2 rounded-lg border border-stone-200 bg-white px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900"
-                      >
-                        <span className="min-w-0 flex-1 truncate text-xs text-stone-400 dark:text-zinc-500">
-                          {image.fileName}
-                        </span>
-                        <span className="shrink-0 rounded-full bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-400 dark:bg-zinc-800 dark:text-zinc-500">
-                          队列
-                        </span>
-                      </div>
-                    );
-                  }
+                  const borderColor =
+                    image.status === "done"
+                      ? "border-green-500"
+                      : image.status === "error"
+                        ? "border-red-400"
+                        : "border-stone-200 dark:border-zinc-600";
+
+                  const borderWidth =
+                    image.status === "done" || image.status === "error"
+                      ? "border-2"
+                      : "border";
 
                   return (
                     <div
                       key={image.path}
-                      className="rounded-xl border border-stone-200 bg-white px-3 py-3 transition-colors dark:border-zinc-800 dark:bg-zinc-900"
+                      className={`group relative rounded-xl bg-white transition-colors dark:bg-zinc-900 overflow-hidden ${borderWidth} ${borderColor}`}
                     >
-                      <div className="flex items-start gap-3">
-                        <div className="shrink-0">
-                          {image.previewDataUrl ? (
-                            <img
-                              src={image.previewDataUrl}
-                              alt={image.fileName}
-                              className="h-16 w-16 rounded-lg border border-stone-200 object-cover dark:border-zinc-800"
-                            />
-                          ) : (
-                            <div className="flex h-16 w-16 items-center justify-center rounded-lg border border-stone-200 bg-stone-100 text-xs text-stone-400 dark:border-zinc-800 dark:bg-zinc-800 dark:text-zinc-500">
-                              {image.fileName.split(".").pop()?.toUpperCase() || "IMG"}
-                            </div>
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <p className="min-w-0 flex-1 truncate font-medium">
-                              {image.fileName}
-                            </p>
-                            <span
-                              className={`rounded-full px-2 py-1 text-xs ${statusClassName(image.status)}`}
-                            >
-                              {statusLabel(image.status)}
-                            </span>
+                      <button
+                        onClick={() => handleRemovePath(image.path)}
+                        disabled={isProcessing}
+                        className="absolute top-1.5 right-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-black/50 text-xs text-white opacity-0 transition-opacity hover:bg-black/70 hover:opacity-100 group-hover:opacity-100 disabled:hidden"
+                        aria-label={`移除 ${image.fileName}`}
+                      >
+                        ×
+                      </button>
+
+                      <div className="aspect-[4/3] bg-stone-100 dark:bg-zinc-800">
+                        {image.previewDataUrl ? (
+                          <img
+                            src={image.previewDataUrl}
+                            alt={image.fileName}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-sm font-medium text-stone-400 dark:text-zinc-500">
+                            {image.fileName.split(".").pop()?.toUpperCase() || "IMG"}
                           </div>
-                          <p className="mt-1 text-xs text-stone-500 dark:text-zinc-500">
-                            原始 {formatBytes(image.size)} · {image.width} ×{" "}
-                            {image.height}
-                            {typeof image.outputSize === "number" &&
-                              ` · 处理后 ${formatBytes(image.outputSize)}`}
-                            {savingRate && ` · 节省 ${savingRate}`}
-                            {typeof image.durationMs === "number" &&
-                              ` · 用时 ${(image.durationMs / 1000).toFixed(1)}s`}
-                          </p>
-                          {image.status === "processing" && (
-                            <div className="mt-2 space-y-1">
-                              <div className="h-1.5 overflow-hidden rounded-full bg-stone-200 dark:bg-zinc-800">
-                                <div
-                                  className="h-full rounded-full bg-gradient-to-r from-blue-500 via-cyan-400 to-blue-500 transition-[width] duration-300"
-                                  style={{
-                                    width: `${stageProgress(image.processingStage)}%`,
-                                  }}
-                                />
-                              </div>
-                              <p className="text-xs text-blue-600 dark:text-blue-400">
-                                {stageLabel(image.processingStage)}
-                              </p>
-                            </div>
-                          )}
-                          {image.errorMessage && (
-                            <p className="mt-1 text-xs text-red-600 dark:text-red-400">
-                              {image.errorMessage}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          onClick={() => handleRemovePath(image.path)}
-                          disabled={isProcessing}
-                          className="flex h-7 w-7 items-center justify-center rounded-full border border-stone-300 text-sm leading-none text-stone-500 transition-colors hover:border-stone-500 hover:text-stone-900 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:text-white"
-                          aria-label={`移除 ${image.fileName}`}
+                        )}
+                      </div>
+
+                      {image.status === "processing" && (
+                        <svg
+                          className="absolute inset-0 w-full h-full pointer-events-none"
+                          viewBox="0 0 400 300"
+                          preserveAspectRatio="none"
                         >
-                          ×
-                        </button>
+                          <rect
+                            x="2" y="2" width="396" height="296" rx="18"
+                            fill="none"
+                            stroke="#eab308"
+                            strokeWidth="4"
+                            vectorEffect="non-scaling-stroke"
+                            strokeDasharray={PERIMETER}
+                            strokeDashoffset={PERIMETER * (1 - Math.min(100, progressPct) / 100)}
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                      )}
+
+                      <div className="p-2 space-y-0">
+                        <p className="truncate text-xs font-medium leading-tight" title={image.fileName}>
+                          {image.fileName}
+                        </p>
+                        <p className="text-[11px] leading-[1.15] text-stone-500 dark:text-zinc-500">
+                          {formatBytes(image.size)} · {image.width} × {image.height}
+                        </p>
+                        {(image.outputSize != null || typeof image.durationMs === "number") && (
+                          <p className="text-[11px] leading-[1.15] text-stone-500 dark:text-zinc-500">
+                            {image.outputSize != null
+                              ? `${formatBytes(image.outputSize)}`
+                              : ""}
+                            {typeof image.durationMs === "number" &&
+                              ` · ${(image.durationMs / 1000).toFixed(1)}s`}
+                          </p>
+                        )}
+                        {image.status === "processing" && (
+                          <p className="text-[11px] leading-[1.15] text-yellow-500 dark:text-yellow-400">
+                            {stageLabel(image.processingStage)}
+                          </p>
+                        )}
+                        {image.errorMessage && (
+                          <p className="text-[11px] leading-[1.15] text-red-500 truncate" title={image.errorMessage}>
+                            {image.errorMessage}
+                          </p>
+                        )}
                       </div>
                     </div>
                   );
@@ -795,7 +700,11 @@ export function ImageProcessor({
               </div>
             </div>
             );
-          })()}
+          })() : (
+            <div className="rounded-xl border border-dashed border-stone-300 bg-stone-50 p-8 text-center text-sm text-stone-400 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-500">
+              在左侧面板选择图片或拖拽图片到此处
+            </div>
+          )}
         </div>
 
         <div className="border-t border-stone-200 pt-4 dark:border-zinc-800">
@@ -823,13 +732,13 @@ export function ImageProcessor({
 
           {resizeMode === "1080p" && (
             <p className="text-xs text-stone-500 dark:text-zinc-500">
-              将图片高度缩放到 1080 像素，宽度按原图比例自动计算。
+              高度缩放到 1080 像素，宽度自适应。若原图更小则不放大。
             </p>
           )}
 
           {resizeMode === "720p" && (
             <p className="text-xs text-stone-500 dark:text-zinc-500">
-              将图片高度缩放到 720 像素，宽度按原图比例自动计算。
+              高度缩放到 720 像素，宽度自适应。若原图更小则不放大。
             </p>
           )}
 
@@ -841,7 +750,7 @@ export function ImageProcessor({
                   value={resizeWidth}
                   onChange={(event) => handleResizeWidthChange(event.target.value)}
                   className="w-full rounded-lg border border-stone-300 bg-stone-50 px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
-                  placeholder="宽度（可选）"
+                  placeholder="宽度（自适应）"
                 />
                 <input
                   type="number"
@@ -850,12 +759,9 @@ export function ImageProcessor({
                     handleResizeHeightChange(event.target.value)
                   }
                   className="w-full rounded-lg border border-stone-300 bg-stone-50 px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
-                  placeholder="高度（可选）"
+                  placeholder="高度（自适应）"
                 />
               </div>
-              <p className="text-xs text-stone-500 dark:text-zinc-500">
-                只填写其中一项时另一项自适应，两项都填时按输入值处理。
-              </p>
             </div>
           )}
         </div>
@@ -899,102 +805,18 @@ export function ImageProcessor({
               </div>
             ))}
           </div>
-        </div>
-
-        <div className="border-t border-stone-200 pt-4 dark:border-zinc-800">
-          <label className="mb-2 block text-sm font-medium">压缩</label>
-          {compressionFormat === "png" && (
-            <div className="space-y-3">
-              <div className="grid gap-2 md:grid-cols-3">
-                <button
-                  onClick={() => setCompressionType("none")}
-                  className={`rounded-lg px-4 py-2 transition-colors ${
-                    compressionType === "none"
-                      ? "bg-blue-600 text-white"
-                      : "bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  不压缩
-                </button>
-                <button
-                  onClick={() => {
-                    setCompressionType("indexedColor");
-                    setCompressionPreset("256");
-                  }}
-                  className={`rounded-lg px-4 py-2 transition-colors ${
-                    compressionType === "indexedColor" &&
-                    compressionPreset === "256"
-                      ? "bg-blue-600 text-white"
-                      : "bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  减色 256
-                </button>
-                <button
-                  onClick={() => {
-                    setCompressionType("indexedColor");
-                    setCompressionPreset("128");
-                  }}
-                  className={`rounded-lg px-4 py-2 transition-colors ${
-                    compressionType === "indexedColor" &&
-                    compressionPreset === "128"
-                      ? "bg-blue-600 text-white"
-                      : "bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  减色 128
-                </button>
-              </div>
-              <button
-                type="button"
-                className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-left text-sm text-stone-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400"
-              >
-                减色会把 PNG 转成索引色 PNG，适合图标、界面截图和颜色较少的图片。
-              </button>
-            </div>
-          )}
 
           {compressionFormat === "jpg" && (
-            <div className="space-y-3">
-              <div className="grid gap-2 md:grid-cols-2">
-                <button
-                  onClick={() => setCompressionType("none")}
-                  className={`rounded-lg px-4 py-2 transition-colors ${
-                    compressionType === "none"
-                      ? "bg-blue-600 text-white"
-                      : "bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  不压缩
-                </button>
-                <button
-                  onClick={() => setCompressionType("quality")}
-                  className={`rounded-lg px-4 py-2 transition-colors ${
-                    compressionType === "quality"
-                      ? "bg-blue-600 text-white"
-                      : "bg-stone-100 text-stone-700 hover:bg-stone-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
-                  }`}
-                >
-                  质量
-                </button>
-              </div>
-              {compressionType === "quality" && (
+            <div className="mt-3">
                 <div>
                   <div className="mb-1 flex justify-between text-sm">
-                    <div className="group relative">
-                      <span className="cursor-help text-stone-700 underline decoration-dotted underline-offset-4 dark:text-zinc-300">
-                        JPG 质量
-                      </span>
-                      <div className="pointer-events-none absolute left-0 top-full z-30 mt-2 w-64 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2 text-left text-xs leading-5 text-stone-700 opacity-0 shadow-xl ring-1 ring-black/5 transition duration-100 group-hover:opacity-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:ring-white/10">
-                        这里的数值表示 JPEG 编码质量，不是文件大小百分比。数值越高画质越好、体积通常越大；数值越低压缩越强、体积通常越小。
-                      </div>
-                    </div>
-                    <span>质量 {compressionQuality}</span>
+                    <span className="text-stone-700 dark:text-zinc-300">JPG 质量</span>
+                    <span>{compressionQuality}</span>
                   </div>
                   <input
                     type="range"
                     min="50"
-                    max="95"
+                    max="100"
                     value={compressionQuality}
                     onChange={(event) =>
                       setCompressionQuality(Number(event.target.value))
@@ -1002,33 +824,31 @@ export function ImageProcessor({
                     className="w-full"
                   />
                 </div>
-              )}
-            </div>
-          )}
-
-          {compressionFormat === null && (
-            <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm text-stone-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
-              请选择统一的输出格式后再设置压缩方式。
             </div>
           )}
         </div>
 
+        <div className="border-t border-stone-200 pt-4 dark:border-zinc-800">
         <button
           onClick={handleProcess}
-          disabled={images.length === 0}
+          disabled={images.length === 0 || allDone}
           className={`w-full rounded-xl py-4 text-lg font-medium text-white transition-colors ${
-            isProcessing && !isPaused
-              ? "bg-amber-500 hover:bg-amber-600"
-              : isPaused
-                ? "bg-emerald-600 hover:bg-emerald-700"
-                : "bg-blue-600 hover:bg-blue-700 disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
+            allDone
+              ? "bg-stone-400 cursor-not-allowed dark:bg-zinc-600"
+              : isProcessing && !isPaused
+                ? "bg-amber-500 hover:bg-amber-600"
+                : isPaused
+                  ? "bg-green-600 hover:bg-green-700"
+                  : "bg-blue-600 hover:bg-blue-700 disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-zinc-700 dark:disabled:text-zinc-500"
           }`}
         >
-          {isProcessing && !isPaused
-            ? `处理中 ${completedCount}/${images.length} · 点击暂停`
-            : isPaused
-              ? `已暂停 ${completedCount}/${images.length} · 点击继续`
-              : `开始处理 ${images.length || ""}${images.length ? " 张图片" : ""}`}
+          {allDone
+            ? "已完成"
+            : isProcessing && !isPaused
+              ? `处理中 ${completedCount}/${images.length} · 点击暂停`
+              : isPaused
+                ? `已暂停 ${completedCount}/${images.length} · 点击继续`
+                : `开始处理 ${images.length || ""}${images.length ? " 张图片" : ""}`}
         </button>
 
         {displayError && (
@@ -1036,7 +856,8 @@ export function ImageProcessor({
             {displayError}
           </div>
         )}
+        </div>
       </div>
     </div>
   );
-}
+});

@@ -8,6 +8,7 @@ export interface ProcessingOptions {
   compressionPreset?: "standard" | "strong" | "256" | "128";
   compressionQuality?: CompressionQuality;
   targetRatio?: number;
+  stripExif?: boolean;
 }
 
 export interface CompressionQuality {

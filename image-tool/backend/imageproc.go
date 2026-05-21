@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image"
-	"image/color"
 	"image/draw"
 	"image/gif"
 	"image/jpeg"
@@ -45,7 +44,7 @@ func generatePreviewFromPath(inputPath string) string {
 		return ""
 	}
 
-	const previewSize = 128
+	const previewSize = 240
 	bounds := img.Bounds()
 	w := bounds.Dx()
 	h := bounds.Dy()
@@ -118,12 +117,16 @@ func resizeImage(img image.Image, opts ProcessingOptions) image.Image {
 		return img
 	}
 
+	if newW > srcW || newH > srcH {
+		return img
+	}
+
 	dst := image.NewRGBA(image.Rect(0, 0, newW, newH))
 	xgdraw.CatmullRom.Scale(dst, dst.Bounds(), img, bounds, draw.Over, nil)
 	return dst
 }
 
-func encodeImage(img image.Image, outputPath, format string, opts ProcessingOptions) ([]string, error) {
+func encodeImage(img image.Image, outputPath, format string, opts ProcessingOptions, exifBytes []byte) ([]string, error) {
 	steps := []string{}
 
 	switch strings.ToLower(format) {
@@ -142,26 +145,15 @@ func encodeImage(img image.Image, outputPath, format string, opts ProcessingOpti
 				quality = 40
 			}
 		}
-		if err := encodeJPEG(img, outputPath, quality); err != nil {
+		if err := encodeJPEG(img, outputPath, quality, exifBytes); err != nil {
 			return nil, err
 		}
 		steps = append(steps, fmt.Sprintf("JPEG 质量 %d", quality))
 	case "png":
-		if opts.CompressionType == "indexedColor" {
-			maxColors := 256
-			if opts.CompressionPreset == "128" {
-				maxColors = 128
-			}
-			if err := encodePNGIndexed(img, outputPath, maxColors); err != nil {
-				return nil, err
-			}
-			steps = append(steps, fmt.Sprintf("PNG 索引色 %d 色", maxColors))
-		} else {
-			if err := encodePNG(img, outputPath); err != nil {
-				return nil, err
-			}
-			steps = append(steps, "PNG 无损")
+		if err := encodePNG(img, outputPath); err != nil {
+			return nil, err
 		}
+		steps = append(steps, "PNG 无损")
 	default:
 		if err := encodePNG(img, outputPath); err != nil {
 			return nil, err
@@ -172,14 +164,12 @@ func encodeImage(img image.Image, outputPath, format string, opts ProcessingOpti
 	return steps, nil
 }
 
-func encodeJPEG(img image.Image, outputPath string, quality int) error {
-	f, err := os.Create(outputPath)
-	if err != nil {
+func encodeJPEG(img image.Image, outputPath string, quality int, exifBytes []byte) error {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return err
 	}
-	defer f.Close()
-
-	return jpeg.Encode(f, img, &jpeg.Options{Quality: quality})
+	return writeJPEGFileWithExif(buf.Bytes(), exifBytes, outputPath)
 }
 
 func encodePNG(img image.Image, outputPath string) error {
@@ -191,53 +181,6 @@ func encodePNG(img image.Image, outputPath string) error {
 
 	encoder := &png.Encoder{CompressionLevel: png.BestCompression}
 	return encoder.Encode(f, img)
-}
-
-func encodePNGIndexed(img image.Image, outputPath string, maxColors int) error {
-	palette := quantizeColors(img, maxColors)
-	paletted := image.NewPaletted(img.Bounds(), palette)
-	draw.FloydSteinberg.Draw(paletted, img.Bounds(), img, image.Point{})
-
-	f, err := os.Create(outputPath)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	encoder := &png.Encoder{CompressionLevel: png.BestCompression}
-	return encoder.Encode(f, paletted)
-}
-
-func quantizeColors(img image.Image, maxColors int) color.Palette {
-	bounds := img.Bounds()
-
-	bits := uint(3)
-	if maxColors <= 128 {
-		bits = 2
-	}
-
-	colorCount := make(map[[3]uint8]int)
-	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
-		for x := bounds.Min.X; x < bounds.Max.X; x++ {
-			r, g, b, a := img.At(x, y).RGBA()
-			if a == 0 {
-				continue
-			}
-			key := [3]uint8{
-				uint8(r>>8) >> (8 - bits) << (8 - bits),
-				uint8(g>>8) >> (8 - bits) << (8 - bits),
-				uint8(b>>8) >> (8 - bits) << (8 - bits),
-			}
-			colorCount[key]++
-		}
-	}
-
-	palette := make(color.Palette, 0, len(colorCount))
-	for key := range colorCount {
-		palette = append(palette, color.RGBA{R: key[0], G: key[1], B: key[2], A: 255})
-	}
-
-	return palette
 }
 
 func decodeFullImage(path string) (image.Image, string, error) {
