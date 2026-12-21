@@ -1,0 +1,388 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地音乐 · 界面预览</title>
+<style>
+  :root {
+    --win: #000000;
+    --pop: #242830;
+    --track: #2c2c2c;
+    --fg: #f4f4f4;
+    --fg-2: #c4c4c4;
+    --fg-3: #9b9b9b;
+    --off: #4a4a4a;
+    --ctl: #f0f0f0;
+    --line: rgba(255, 255, 255, .1);
+    --soft: rgba(255, 255, 255, .07);
+    --soft-2: rgba(255, 255, 255, .12);
+    --shadow: 0 16px 40px rgba(0, 0, 0, .55);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #111317; color: var(--fg); padding: 44px 24px 72px;
+    font: 14px/1.5 system-ui, -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  }
+  button { border: 0; padding: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+  svg { display: block; fill: currentColor; }
+
+  .page { margin: 0 auto; display: flex; flex-direction: column; align-items: center; gap: 42px; }
+  .page-head { text-align: center; }
+  .page-head h1 { font-size: 26px; letter-spacing: .04em; }
+  .page-head h1 small { margin-left: 8px; font-size: 13px; font-weight: 500; color: var(--fg-3); }
+  .page-head p { margin-top: 6px; font-size: 12px; color: #8d919a; }
+  .stage { display: flex; flex-direction: column; gap: 10px; }
+  .stage-label { font-size: 12px; color: #9aa0aa; letter-spacing: .08em; }
+  .stage-label b { margin-right: 8px; color: #e8e9ed; }
+  .stage-note { max-width: 540px; font-size: 12px; color: #8d919a; }
+
+  /* ---------- 窗口 ---------- */
+  .window {
+    position: relative; width: 540px; height: 290px; flex: none; overflow: hidden;
+    display: flex; flex-direction: column; padding: 14px 18px 20px;
+    border: 1px solid #1b1c1f; border-radius: 16px; background: var(--win);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  }
+  .titlebar { display: grid; grid-template-columns: minmax(92px, 1fr) auto minmax(100px, 1fr); align-items: center; gap: 12px; min-height: 34px; flex: none; }
+  .lights { display: flex; align-items: center; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; }
+  .lights .r { background: #ff5f57; } .lights .y { background: #febc2e; } .lights .g { background: #28c840; }
+  .track { grid-column: 2; justify-self: center; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 270px; }
+  .cover { width: 22px; height: 22px; flex: none; display: grid; place-items: center; border-radius: 4px; background: var(--pop); color: var(--fg-2); }
+  .cover svg { width: 14px; height: 14px; }
+  .cover.art { background: linear-gradient(140deg, #e5a45f, #a64f43 52%, #4b355c); }
+  .track-info { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .name { font-size: 12px; font-weight: 600; letter-spacing: .02em; white-space: nowrap; }
+  .artist-btn { color: var(--fg-3); font-size: 12px; white-space: nowrap; }
+  .top-tools { grid-column: 3; justify-self: end; }
+  .icon-btn { display: grid; place-items: center; width: 32px; height: 32px; color: var(--fg-2); }
+  .icon-btn svg { width: 22px; height: 22px; }
+
+  /* ---------- 初始状态 ---------- */
+  .drop {
+    flex: 1; min-height: 0; margin: 10px 0; display: flex; align-items: center; justify-content: center;
+    gap: 18px; width: 100%; padding: 0 24px; cursor: pointer;
+    border: 1px dashed rgba(255, 255, 255, .16); border-radius: 12px;
+    background: rgba(255, 255, 255, .02); color: inherit; text-align: center;
+  }
+  .drop .ficon { width: 46px; height: 46px; flex: none; color: var(--fg-3); }
+  .drop .t { font-size: 17px; font-weight: 600; color: var(--fg); }
+
+  /* ---------- 歌词 / 进度 / 控制 ---------- */
+  .lyrics-wrap { position: relative; flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .lyrics-viewport { width: 100%; height: 82px; display: flex; align-items: center; justify-content: center; overflow: hidden; }
+  .lyrics { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .lyric-line { height: 26px; padding: 0 12px; color: var(--fg-3); font-size: 13px; line-height: 1.2; }
+  .lyric-line.cur { height: 30px; color: var(--fg); font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+
+  .progress { display: flex; align-items: center; gap: 14px; flex: none; }
+  .time { width: 44px; font-size: 15px; color: var(--fg-2); font-variant-numeric: tabular-nums; }
+  .time.total { text-align: right; }
+  .bar { position: relative; flex: 1; height: 7px; border-radius: 4px; background: var(--track); }
+  .fill { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--ctl); }
+  .thumb { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--ctl); }
+  .progress.off .bar { background: #262626; }
+  .progress.off .time { color: var(--off); }
+  .progress.off .fill, .progress.off .thumb { display: none; }
+
+  .controls { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; margin-top: 11px; flex: none; }
+  .left-tools { justify-self: start; display: flex; align-items: center; gap: 12px; }
+  .right-tools { justify-self: end; display: flex; align-items: center; gap: 14px; }
+  .transport { display: flex; align-items: center; gap: 34px; }
+  .btn { display: grid; place-items: center; color: var(--ctl); }
+  .btn svg { width: 27px; height: 27px; }
+  .btn.play svg { width: 34px; height: 34px; }
+  .btn.small svg { width: 20px; height: 20px; }
+  .btn.off { color: var(--off); }
+  .vol { display: flex; align-items: center; gap: 6px; }
+  .vnum { min-width: 18px; text-align: right; font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+  .vtrack { position: relative; width: 64px; height: 6px; border-radius: 3px; background: var(--track); }
+  .vfill { position: absolute; inset: 0 auto 0 0; border-radius: 3px; background: var(--ctl); }
+  .vthumb { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--fg); }
+
+  /* ---------- 播放列表抽屉 ---------- */
+  .drawer-window { padding: 0; }
+  .drawer-backdrop { position: absolute; inset: 0; background: rgba(0, 0, 0, .45); }
+  .playlist-drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 340px; padding: 12px 10px 14px;
+    display: flex; flex-direction: column; min-height: 0;
+    background: var(--pop); border-left: 1px solid var(--line); box-shadow: -18px 0 48px rgba(0, 0, 0, .35);
+  }
+  .drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 2px 6px 8px 10px; font-size: 13px; font-weight: 600; }
+  .drawer-close { display: grid; place-items: center; width: 28px; height: 28px; color: var(--fg-3); }
+  .drawer-close svg { width: 15px; height: 15px; }
+  .songs { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 0 4px 4px; }
+  .songs-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 6px; font-size: 11px; color: var(--fg-3); }
+  .songs-folder-btn { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--fg); }
+  .songs-folder-btn svg { width: 13px; height: 13px; color: var(--fg-2); }
+  .songs-folder-btn b { font-size: 12px; font-weight: 600; }
+  .songs-list { flex: 1; min-height: 0; overflow: hidden; }
+  .song { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; }
+  .song.on { background: var(--soft-2); }
+  .song .no { width: 24px; flex: none; display: grid; place-items: center; text-align: right; font-size: 11px; color: var(--fg-3); }
+  .song .no svg { width: 12px; height: 12px; color: var(--ctl); }
+  .song .t { flex: none; width: 8em; font-size: 13px; color: var(--fg); white-space: nowrap; overflow: hidden; }
+  .song.on .t { font-weight: 600; }
+  .song .a { flex: 1; min-width: 0; margin-left: 2.7em; text-align: right; font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ---------- 设置菜单 ---------- */
+  .settings-row { display: flex; align-items: flex-start; gap: 18px; }
+  .settings-pop { width: 250px; padding: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--pop); box-shadow: var(--shadow); }
+  .set-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border-radius: 8px; font-size: 14px; }
+  .set-item svg { width: 18px; height: 18px; flex: none; color: var(--fg-2); }
+  .set-item .si-val { margin-left: auto; font-size: 12px; color: var(--fg-3); }
+  .set-head { display: flex; align-items: center; gap: 4px; padding: 2px 2px 8px; }
+  .set-back { width: 28px; height: 28px; display: grid; place-items: center; font-size: 20px; color: var(--fg-2); }
+  .set-title { font-size: 13px; font-weight: 600; }
+  .set-hint { padding: 0 8px 8px; font-size: 12px; line-height: 1.4; color: var(--fg-3); }
+  .range-card { margin: 0 4px 4px; padding: 10px 10px 8px; border-radius: 10px; background: var(--soft); }
+  .tc-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--fg-2); }
+  .tc-row b { color: var(--fg); font-size: 13px; }
+  .range-card input { width: 100%; margin: 10px 0 4px; accent-color: var(--ctl); }
+  .range-scale { display: flex; justify-content: space-between; font-size: 10px; color: var(--fg-3); }
+
+  /* ---------- 手机端 ---------- */
+  .phone {
+    position: relative; width: 390px; height: 620px; display: flex; flex-direction: column;
+    padding: 14px 14px 64px; border: 1px solid #1b1c1f; border-radius: 28px; background: var(--win);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, .45);
+  }
+  .phone .titlebar { display: flex; align-items: center; gap: 10px; }
+  .phone .track { flex: 1; justify-content: flex-start; gap: 10px; max-width: none; margin: 0; }
+  .phone .cover { width: 36px; height: 36px; border-radius: 6px; }
+  .phone .cover svg { width: 20px; height: 20px; }
+  .phone .track-info { flex-direction: column; align-items: flex-start; gap: 1px; }
+  .phone .name { font-size: 16px; }
+  .phone .artist-btn { font-size: 12px; }
+  .phone .icon-btn { flex: none; width: 36px; height: 36px; }
+  .phone .lyrics-wrap { margin-top: 6px; display: block; overflow: hidden; }
+  .phone .lyrics { display: block; align-items: flex-start; justify-content: flex-start; }
+  .phone .lyric-line { display: block; width: 100%; height: auto; padding: 7px 0; text-align: left; white-space: normal; font-size: 17px; line-height: 1.4; }
+  .phone .lyric-line.cur { font-size: 22px; }
+  .phone .lyric-line.group-start { padding-bottom: 0; }
+  .phone .lyric-line.cont { padding-top: 0; }
+  .phone .lyric-line.group-end { margin-bottom: 20px; }
+  .phone .progress { gap: 12px; }
+  .phone .time { width: 40px; font-size: 13px; }
+  .phone .bar { height: 4px; }
+  .phone .thumb { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+  .phone .controls { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .phone .left-tools { display: none; }
+  .phone .transport { flex: 1; justify-content: center; gap: 26px; }
+  .phone .right-tools { display: contents; }
+  .phone .mode { order: 1; } .phone .transport { order: 2; } .phone .playlist { order: 3; }
+  .phone .btn svg { width: 29px; height: 29px; } .phone .btn.play svg { width: 38px; height: 38px; }
+
+  .notes { width: min(820px, 100%); padding: 20px 24px; border: 1px solid #24272e; border-radius: 14px; background: #15171b; }
+  .notes h2 { margin-bottom: 10px; font-size: 14px; letter-spacing: .08em; }
+  .notes ul { padding-left: 20px; color: #b9bdc5; font-size: 13px; line-height: 1.9; }
+  .notes b { color: #e8e9ed; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></symbol>
+  <symbol id="i-order" viewBox="0 0 24 24"><path d="M4 11h12.17l-3.59-3.59L14 6l6 6-6 6-1.42-1.41L16.17 13H4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-queue" viewBox="0 0 24 24"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></symbol>
+  <symbol id="i-loop" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z"/></symbol>
+  <symbol id="i-loop1" viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4zM13 15V9h-1l-2 1v1h1.5v4H13z"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M10.59 9.17 5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z"/></symbol>
+  <symbol id="i-bars" viewBox="0 0 24 24"><path d="M5 10h4v11H5zM10 4h4v17h-4zM15 8h4v13h-4z"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><path d="M12 7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zm0-5h2v3h-2V2zm0 17h2v3h-2v-3zM2 11h3v2H2v-2zm17 0h3v2h-3v-2zM4.22 5.64l2.12-2.12 1.42 1.42-2.12 2.12-1.42-1.42zm12.02 12.02 2.12-2.12 1.42 1.42-2.12 2.12-1.42-1.42zM4.22 18.36l1.42-1.42 2.12 2.12-1.42 1.42-2.12-2.12zM16.24 6.34l1.42-1.42 2.12 2.12-1.42 1.42-2.12-2.12z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></symbol>
+  <symbol id="i-caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></symbol>
+  <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z"/></symbol>
+  <symbol id="i-speed" viewBox="0 0 24 24"><path d="M20.38 8.57l-1.23 1.85a8 8 0 0 1-.22 7.58H5.07A8 8 0 0 1 15.58 6.85l1.85-1.23A10 10 0 0 0 3.35 19a2 2 0 0 0 1.72 1h13.85a2 2 0 0 0 1.74-1 10 10 0 0 0-.27-10.44zm-9.79 6.84a2 2 0 0 0 2.83 0l5.66-8.49-8.49 5.66a2 2 0 0 0 0 2.83z"/></symbol>
+  <symbol id="i-vol3" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></symbol>
+</defs></svg>
+
+<main class="page">
+  <header class="page-head">
+    <h1>本地音乐<small>界面预览</small></h1>
+    <p>当前 App 样式参考 · 窗口 540 × 290 · 不参与构建</p>
+  </header>
+
+  <section class="stage">
+    <div class="stage-label"><b>01</b>初始状态 · 未选择文件夹</div>
+    <div class="window">
+      <header class="titlebar">
+        <div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+        <div class="track"><span class="cover"><svg><use href="#i-note"/></svg></span><span class="name">本地音乐</span></div>
+        <div class="top-tools"><span class="icon-btn"><svg><use href="#i-dots"/></svg></span></div>
+      </header>
+      <button class="drop" type="button">
+        <svg class="ficon"><use href="#i-folder"/></svg>
+        <p class="t">打开音乐文件夹</p>
+      </button>
+      <div class="progress off">
+        <span class="time">00:00</span><div class="bar"></div><span class="time total">00:00</span>
+      </div>
+      <div class="controls">
+        <div class="left-tools">
+          <span class="btn small"><svg><use href="#i-menu"/></svg></span>
+          <span class="vol"><span class="btn small"><svg><use href="#i-vol3"/></svg></span><span class="vtrack"><span class="vfill" style="width:67%"></span><span class="vthumb" style="left:67%"></span></span><span class="vnum">67</span></span>
+        </div>
+        <div class="transport">
+          <span class="btn off"><svg><use href="#i-prev"/></svg></span>
+          <span class="btn play off"><svg><use href="#i-play"/></svg></span>
+          <span class="btn off"><svg><use href="#i-next"/></svg></span>
+        </div>
+        <div class="right-tools">
+          <span class="btn small off"><svg><use href="#i-order"/></svg></span>
+          <span class="btn small off"><svg><use href="#i-queue"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <p class="stage-note">虚线框内只显示文件夹图标和「打开音乐文件夹」，图标与文字居中。</p>
+  </section>
+
+  <section class="stage">
+    <div class="stage-label"><b>02</b>播放中 · 桌面端</div>
+    <div class="window">
+      <header class="titlebar">
+        <div class="lights"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+        <div class="track">
+          <span class="cover art"></span>
+          <div class="track-info"><span class="name">不染</span><span class="artist-btn">陈一发儿</span></div>
+        </div>
+        <div class="top-tools"><span class="icon-btn"><svg><use href="#i-dots"/></svg></span></div>
+      </header>
+      <div class="lyrics-wrap">
+        <div class="lyrics-viewport"><div class="lyrics">
+          <p class="lyric-line">上一句歌词</p>
+          <p class="lyric-line cur">当前这句歌词</p>
+          <p class="lyric-line">下一句歌词</p>
+        </div></div>
+      </div>
+      <div class="progress">
+        <span class="time">01:07</span>
+        <div class="bar"><span class="fill" style="width:46%"></span><span class="thumb" style="left:46%"></span></div>
+        <span class="time total">02:32</span>
+      </div>
+      <div class="controls">
+        <div class="left-tools">
+          <span class="btn small"><svg><use href="#i-menu"/></svg></span>
+          <span class="vol"><span class="btn small"><svg><use href="#i-vol3"/></svg></span><span class="vtrack"><span class="vfill" style="width:67%"></span><span class="vthumb" style="left:67%"></span></span><span class="vnum">67</span></span>
+        </div>
+        <div class="transport">
+          <span class="btn"><svg><use href="#i-prev"/></svg></span>
+          <span class="btn play"><svg><use href="#i-pause"/></svg></span>
+          <span class="btn"><svg><use href="#i-next"/></svg></span>
+        </div>
+        <div class="right-tools">
+          <span class="btn small"><svg><use href="#i-loop"/></svg></span>
+          <span class="btn small"><svg><use href="#i-queue"/></svg></span>
+        </div>
+      </div>
+    </div>
+    <p class="stage-note">标题栏居中显示封面、歌名、歌手；左下是菜单 + 音量，右下是播放模式 + 播放列表。</p>
+  </section>
+
+  <section class="stage">
+    <div class="stage-label"><b>03</b>播放列表 · 右侧抽屉（桌面端 340px）</div>
+    <div class="window drawer-window">
+      <div class="drawer-backdrop"></div>
+      <aside class="playlist-drawer">
+        <div class="drawer-head"><span>播放列表</span><span class="drawer-close"><svg><use href="#i-x"/></svg></span></div>
+        <div class="songs">
+          <div class="songs-h">
+            <button class="songs-folder-btn" type="button"><svg><use href="#i-folder"/></svg><b>本地音乐</b><svg><use href="#i-caret"/></svg></button>
+            <span>共 11 首</span>
+          </div>
+          <div class="songs-list">
+            <div class="song"><span class="no">1</span><span class="t">性空山</span><span class="a">陈一发儿</span></div>
+            <div class="song on"><span class="no"><svg><use href="#i-bars"/></svg></span><span class="t">不染</span><span class="a">陈一发儿</span></div>
+            <div class="song"><span class="no">3</span><span class="t">走马</span><span class="a">陈一发儿</span></div>
+            <div class="song"><span class="no">4</span><span class="t">白山茶</span><span class="a">陈一发儿</span></div>
+            <div class="song"><span class="no">5</span><span class="t">阿婆说</span><span class="a">陈一发儿</span></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <p class="stage-note">抽屉顶部是文件夹按钮（点击切换播放目录）；歌名在左 8em，歌手在右。</p>
+  </section>
+
+  <section class="stage">
+    <div class="stage-label"><b>04</b>设置菜单 · 此歌循环</div>
+    <div class="settings-row">
+      <div class="settings-pop">
+        <div class="set-item"><svg><use href="#i-sun"/></svg>主题切换<span class="si-val">暗色</span></div>
+        <div class="set-item"><svg><use href="#i-clock"/></svg>定时关闭<span class="si-val">未开启</span></div>
+        <div class="set-item"><svg><use href="#i-speed"/></svg>此歌变速<span class="si-val">1.0x</span></div>
+        <div class="set-item"><svg><use href="#i-loop1"/></svg>此歌循环<span class="si-val">剩余 3 次</span></div>
+        <div class="set-item"><svg><use href="#i-note"/></svg>歌词调节<span class="si-val">进入调整</span></div>
+      </div>
+      <div class="settings-pop">
+        <div class="set-head"><span class="set-back">‹</span><span class="set-title">此歌循环</span></div>
+        <p class="set-hint">把当前歌曲循环播放指定次数后再进入下一首；设置为 1，播完后再播一遍。</p>
+        <div class="range-card">
+          <div class="tc-row"><span>循环次数</span><b>3 次</b></div>
+          <input type="range" min="0" max="5" step="1" value="3" aria-label="此歌循环次数">
+          <div class="range-scale"><span>0</span><span>5</span></div>
+        </div>
+      </div>
+    </div>
+    <p class="stage-note">桌面端左下角菜单与手机端三点菜单共用：主题 / 定时关闭 / 此歌变速 / 此歌循环（0–5 次）/ 歌词调节。</p>
+  </section>
+
+  <section class="stage">
+    <div class="stage-label"><b>05</b>手机端 · 播放中</div>
+    <div class="phone">
+      <header class="titlebar">
+        <div class="track">
+          <span class="cover art"></span>
+          <div class="track-info"><span class="name">Scarborough Fair</span><span class="artist-btn">Sarah Brightman</span></div>
+        </div>
+        <span class="icon-btn"><svg><use href="#i-dots"/></svg></span>
+      </header>
+      <div class="lyrics-wrap">
+        <div class="lyrics">
+          <p class="lyric-line group-start">Then he'll be a true love of mine</p>
+          <p class="lyric-line cont group-end">那么他就是我真爱的人</p>
+          <p class="lyric-line cur group-start">请他为我找一亩地</p>
+          <p class="lyric-line cur cont group-end">Parsley sage rosemary and thyme</p>
+          <p class="lyric-line group-start">芫荽、鼠尾草、迷迭香和百里香</p>
+          <p class="lyric-line cont group-end">Between salt water and the sea strands</p>
+        </div>
+      </div>
+      <div class="progress">
+        <span class="time">01:07</span>
+        <div class="bar"><span class="fill" style="width:46%"></span><span class="thumb" style="left:46%"></span></div>
+        <span class="time total">02:32</span>
+      </div>
+      <div class="controls">
+        <span class="btn small mode"><svg><use href="#i-loop"/></svg></span>
+        <div class="transport">
+          <span class="btn"><svg><use href="#i-prev"/></svg></span>
+          <span class="btn play"><svg><use href="#i-pause"/></svg></span>
+          <span class="btn"><svg><use href="#i-next"/></svg></span>
+        </div>
+        <span class="btn small playlist"><svg><use href="#i-queue"/></svg></span>
+      </div>
+    </div>
+    <p class="stage-note">手机端顶部封面在左、歌名/歌手居中、三点在右；底部只有播放模式、播放控制、播放列表；没有音量滑块和主题按钮。双语歌词同句的两行贴紧成组，组与组之间留 20px 间隙。</p>
+  </section>
+
+  <section class="notes">
+    <h2>样式要点</h2>
+    <ul>
+      <li><b>主题</b>：深色为纯黑底（#000），浮层 #242830，系统本机字体。</li>
+      <li><b>初始状态</b>：未选文件夹时只有居中的「打开音乐文件夹」，不显示格式小字或「点击选择」。</li>
+      <li><b>桌面布局</b>：标题栏居中；左下角菜单 + 音量滑块；右下角播放模式 + 播放列表按钮。</li>
+      <li><b>播放列表</b>：右侧滑出抽屉（桌面 340px，手机 88vw）；顶部文件夹按钮切换播放目录；歌名左、歌手右。</li>
+      <li><b>歌词</b>：桌面固定三行、当前行居中；手机端全部歌词渲染，当前行高亮；双语歌词同句贴近、同组高亮，组与组之间留间隙。</li>
+      <li><b>设置</b>：此歌变速 0.5–2.0x；此歌循环 0–5 次；定时关闭 15/30/60 分钟或自定义。</li>
+      <li><b>扫描</b>：只读所选文件夹本身，不遍历子文件夹；没有音乐文件的目录会提示且不加入已打开文件夹。</li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

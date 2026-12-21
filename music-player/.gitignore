@@ -1,0 +1,7 @@
+.task
+.wails
+build
+bin
+frontend/dist
+frontend/bindings
+frontend/node_modules
